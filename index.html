@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Portafolio</title>
+  <meta name="description" content="Portafolio y hoja de vida" />
+  <link rel="stylesheet" href="css/styles.css" />
+</head>
+<body>
+  <nav class="top">
+    <div class="container">
+      <a class="brand" href="#" id="brand">Portafolio</a>
+      <div class="links">
+        <a href="#sobre-mi">Sobre mí</a>
+        <a href="#experiencia">Experiencia</a>
+        <a href="#proyectos">Proyectos</a>
+        <a href="finanzas.html" title="Solo para el dueño">🔒 Privado</a>
+      </div>
+    </div>
+  </nav>
+
+  <main class="container">
+    <header class="hero" id="sobre-mi">
+      <img id="foto" class="hidden" alt="Foto de perfil" />
+      <div>
+        <h1 id="nombre"></h1>
+        <div class="subtitle"><span id="titulo"></span> · <span id="ubicacion"></span></div>
+        <p id="sobreMi"></p>
+        <div class="chips" id="enlaces"></div>
+      </div>
+    </header>
+
+    <section id="experiencia">
+      <h2>Experiencia</h2>
+      <div class="grid" id="experienciaGrid"></div>
+    </section>
+
+    <section id="educacion">
+      <h2>Educación</h2>
+      <div class="grid" id="educacionGrid"></div>
+    </section>
+
+    <section id="habilidades">
+      <h2>Habilidades</h2>
+      <div class="chips" id="habilidadesList"></div>
+    </section>
+
+    <section id="proyectos">
+      <h2>Proyectos y aplicaciones</h2>
+      <div class="grid" id="proyectosGrid"></div>
+    </section>
+  </main>
+
+  <footer><div class="container" id="footer"></div></footer>
+
+  <script src="js/cv-data.js"></script>
+  <script src="js/portfolio.js"></script>
+</body>
+</html>

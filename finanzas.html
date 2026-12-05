@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="robots" content="noindex, nofollow" />
+  <title>Finanzas personales</title>
+  <link rel="stylesheet" href="css/styles.css" />
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
+</head>
+<body>
+  <nav class="top">
+    <div class="container">
+      <a class="brand" href="index.html">← Portafolio</a>
+      <div class="links">
+        <span id="userEmail" class="hidden" style="color:var(--muted)"></span>
+        <button id="logoutBtn" class="btn hidden">Salir</button>
+      </div>
+    </div>
+  </nav>
+
+  <main class="container">
+    <!-- Pantalla de login -->
+    <div id="loginView" class="center">
+      <h1>🔒 Finanzas personales</h1>
+      <p style="color:var(--muted)">Área privada. Inicia sesión con la cuenta de Google autorizada.</p>
+      <div id="googleBtn"></div>
+      <p id="loginError" class="error"></p>
+    </div>
+
+    <!-- App -->
+    <div id="appView" class="hidden">
+      <div class="toolbar">
+        <h2 style="margin:0">Resumen del mes</h2>
+        <input type="month" id="monthPicker" />
+      </div>
+
+      <div class="stats">
+        <div class="card stat"><div class="meta">Ingresos</div><div class="value pos" id="statIngresos">—</div></div>
+        <div class="card stat"><div class="meta">Gastos</div><div class="value neg" id="statGastos">—</div></div>
+        <div class="card stat"><div class="meta">Saldo del mes</div><div class="value" id="statSaldo">—</div></div>
+        <div class="card stat"><div class="meta">Saldo acumulado del año</div><div class="value" id="statAcumulado">—</div></div>
+      </div>
+
+      <section>
+        <h2>Nuevo movimiento</h2>
+        <form class="add card" id="addForm">
+          <label>Fecha<input type="date" name="fecha" required /></label>
+          <label>Tipo
+            <select name="tipo" id="tipoSelect" required>
+              <option value="Gasto">Gasto</option>
+              <option value="Ingreso">Ingreso</option>
+            </select>
+          </label>
+          <label>Categoría<select name="categoria" id="categoriaSelect" required></select></label>
+          <label>Monto<input type="number" name="monto" min="0.01" step="0.01" required /></label>
+          <label>Descripción<input type="text" name="descripcion" maxlength="200" /></label>
+          <label>Método<input type="text" name="metodo" placeholder="Efectivo, tarjeta…" maxlength="50" /></label>
+          <button class="btn primary" type="submit" id="addBtn">Agregar</button>
+        </form>
+      </section>
+
+      <section>
+        <h2>Gastos por categoría</h2>
+        <div class="card" id="catBreakdown"></div>
+      </section>
+
+      <section>
+        <h2>Movimientos</h2>
+        <div class="card table-wrap">
+          <table>
+            <thead><tr><th>Fecha</th><th>Tipo</th><th>Categoría</th><th>Descripción</th><th>Método</th><th class="num">Monto</th><th></th></tr></thead>
+            <tbody id="movBody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section>
+        <h2>Saldo mensual del año</h2>
+        <div class="card table-wrap">
+          <table>
+            <thead><tr><th>Mes</th><th class="num">Ingresos</th><th class="num">Gastos</th><th class="num">Saldo</th><th class="num">Acumulado</th></tr></thead>
+            <tbody id="yearBody"></tbody>
+          </table>
+        </div>
+      </section>
+      <p id="appError" class="error"></p>
+    </div>
+  </main>
+
+  <script src="js/config.js"></script>
+  <script src="js/finanzas.js"></script>
+</body>
+</html>

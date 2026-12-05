@@ -50,3 +50,66 @@ td.num{text-align:right;font-variant-numeric:tabular-nums}
 .hidden{display:none!important}
 .error{color:var(--bad)}
 .table-wrap{overflow-x:auto}
+
+/* ===== Portafolio v2 ===== */
+html{scroll-behavior:smooth}
+section{scroll-margin-top:70px}
+.avatar{width:170px;height:170px;border-radius:50%;object-fit:cover;border:3px solid var(--accent);box-shadow:0 0 0 8px rgba(79,140,255,.12)}
+.hero{padding:72px 0 32px}
+.hero-text{flex:1;min-width:280px}
+.eyebrow{color:var(--muted);margin:0 0 6px;font-size:.95rem}
+.roles{font-size:1.25rem;color:var(--accent);margin:8px 0 14px;min-height:1.6em;font-weight:600}
+.caret{animation:blink 1s step-end infinite;color:var(--muted);margin-left:2px}
+@keyframes blink{50%{opacity:0}}
+.lead{font-size:1.05rem;color:#cfd3d8;max-width:760px}
+.availability{color:var(--muted);font-size:.92rem}
+.hero-actions{display:flex;gap:12px;flex-wrap:wrap;margin-top:18px}
+.highlights{display:grid;gap:16px;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));padding-top:8px}
+.big-num{font-size:2rem;font-weight:800;color:var(--accent);line-height:1.1}
+.timeline{display:flex;flex-direction:column;gap:16px;border-left:2px solid var(--border);padding-left:20px;margin-left:6px}
+.tl-item{position:relative}
+.tl-item::before{content:"";position:absolute;left:-29px;top:24px;width:14px;height:14px;border-radius:50%;background:var(--accent);border:3px solid var(--bg)}
+.tl-head{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;align-items:flex-start}
+.company{color:var(--text);opacity:.85;font-weight:500}
+.period{font-size:.85rem;color:var(--accent);border:1px solid var(--border);border-radius:999px;padding:3px 10px;white-space:nowrap}
+.tl-item ul{margin:10px 0 0;padding-left:18px}
+.tl-item li{margin:4px 0;color:#cfd3d8}
+.tags{display:flex;flex-wrap:wrap;gap:6px;margin-top:12px}
+.tag{font-size:.8rem;padding:3px 9px;border-radius:6px;background:rgba(79,140,255,.12);color:#a9c4ff}
+.card.learning{border-style:dashed}
+.card.learning .tag{background:var(--surface-2);color:var(--muted)}
+.subhead{margin:28px 0 14px;font-size:1.1rem}
+.checklist{list-style:none;padding:0;display:grid;gap:8px 20px;grid-template-columns:repeat(auto-fill,minmax(300px,1fr))}
+.checklist li::before{content:"✓ ";color:var(--ok);font-weight:700}
+.grid.compact{grid-template-columns:repeat(auto-fill,minmax(250px,1fr))}
+.cert{display:flex;gap:12px;align-items:center;padding:14px 16px}
+.cert-icon{font-size:1.4rem}
+.small{font-size:.9rem;color:var(--muted)}
+.contact{text-align:center}
+.contact .lead{margin:0 auto 18px}
+.chips.big{justify-content:center}
+.chips.big .chip{padding:10px 18px;font-size:1rem;color:var(--text)}
+.chips.big .chip:hover{border-color:var(--accent);text-decoration:none}
+.private-link{opacity:.6}
+.reveal{opacity:0;transform:translateY(12px);transition:opacity .5s ease,transform .5s ease}
+.reveal.visible{opacity:1;transform:none}
+@media (max-width:720px){
+  nav.top .links a:not(.private-link){display:none}
+  .hero{padding-top:40px;justify-content:center;text-align:center}
+  .hero-actions{justify-content:center}
+  .hero h1{font-size:2rem}
+}
+/* Impresión: CV limpio en blanco y negro (Descargar CV → Guardar como PDF) */
+@media print{
+  :root{--bg:#fff;--surface:#fff;--surface-2:#f2f2f2;--text:#111;--muted:#555;--border:#ccc;--accent:#1a4fb4}
+  nav.top,.hero-actions,.caret,.private-link,footer,#proyectos,.contact .lead{display:none!important}
+  body{font-size:11pt}
+  .lead,.tl-item li{color:#222}
+  .card{break-inside:avoid;padding:10px 12px}
+  .reveal{opacity:1!important;transform:none!important}
+  .hero{padding:0 0 10px}
+  section{padding:12px 0}
+  .tag{background:#eee;color:#333}
+  a{color:#111}
+}
+@media print{.contact .chip::after{content:" — " attr(href);font-size:9pt;color:#555}}

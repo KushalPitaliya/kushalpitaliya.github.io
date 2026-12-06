@@ -1,94 +1,120 @@
 /**
- * Backend de Finanzas Personales (Google Apps Script + Google Sheets)
+ * Backend de Finanzas Personales v2 (Google Apps Script + Google Sheets)
  *
- * Seguridad:
- *  - El sitio público (GitHub Pages) envía un ID token de Google en cada petición.
- *  - Este script verifica el token con Google (firma, expiración, audiencia)
- *    y solo responde si el correo es exactamente OWNER_EMAIL.
- *  - Los datos viven en esta hoja de cálculo, nunca en el repositorio público.
+ * Archivos del proyecto de Apps Script:
+ *   Code.gs     -> este archivo
+ *   FinCalc.gs  -> copia exacta de js/fin-calc.js (los mismos cálculos de la web, para los recordatorios)
  *
  * Propiedades del script (Configuración del proyecto > Propiedades del script):
- *  OWNER_EMAIL  -> tu correo de Google (el único que puede entrar)
- *  CLIENT_ID    -> el ID de cliente OAuth web (termina en .apps.googleusercontent.com)
+ *   OWNER_EMAIL        tu correo de Google (el único que puede entrar)
+ *   CLIENT_ID          ID de cliente OAuth web (…apps.googleusercontent.com)
+ *   AI_PROVIDER        'gemini' o 'claude' (para leer facturas con foto)
+ *   GEMINI_API_KEY     si usas Gemini (tiene nivel gratuito)
+ *   ANTHROPIC_API_KEY  si usas Claude
+ *   GEMINI_MODEL       opcional, por defecto 'gemini-flash-latest'
+ *   CLAUDE_MODEL       opcional, por defecto 'claude-haiku-5-5'
  */
 
-const SHEET_MOV = 'Movimientos';
-const SHEET_CAT = 'Categorias';
-const MOV_HEADERS = ['id', 'fecha', 'tipo', 'categoria', 'descripcion', 'monto', 'metodo', 'creado'];
-const CAT_HEADERS = ['nombre', 'tipo', 'presupuesto_mensual'];
+const ENTITIES = {
+  movimientos: { sheet: 'Movimientos', headers: ['id', 'fecha', 'tipo', 'centro', 'cuenta', 'monto', 'cuotas', 'descripcion', 'notas', 'metaId', 'creado'] },
+  centros: { sheet: 'CentrosCosto', headers: ['id', 'nombre', 'icono', 'color', 'topeMensual', 'esAhorro', 'activo', 'orden'] },
+  cuentas: { sheet: 'Cuentas', headers: ['id', 'nombre', 'tipo', 'cupo', 'diaCorte', 'diaPago', 'tasaEA', 'cuotaManejo', 'color', 'activa'] },
+  metas: { sheet: 'MetasAhorro', headers: ['id', 'nombre', 'monto', 'frecuenciaDias', 'proximaFecha', 'objetivo', 'centro', 'cuenta', 'activa'] },
+};
+const NUMERIC = ['monto', 'cuotas', 'topeMensual', 'orden', 'cupo', 'diaCorte', 'diaPago', 'tasaEA', 'cuotaManejo', 'frecuenciaDias', 'objetivo'];
+const BOOLEAN = ['esAhorro', 'activo', 'activa'];
+const DATES = ['fecha', 'proximaFecha'];
+const CONFIG_SHEET = 'Config';
+const DEFAULT_CONFIG = { moneda: 'COP', locale: 'es-CO', limiteUso: 30, diasAviso: 3, emailAlertas: true };
 
-const DEFAULT_CATEGORIES = [
-  ['Salario', 'Ingreso', ''],
-  ['Freelance', 'Ingreso', ''],
-  ['Otros ingresos', 'Ingreso', ''],
-  ['Vivienda', 'Gasto', ''],
-  ['Servicios', 'Gasto', ''],
-  ['Alimentación', 'Gasto', ''],
-  ['Transporte', 'Gasto', ''],
-  ['Salud', 'Gasto', ''],
-  ['Educación', 'Gasto', ''],
-  ['Entretenimiento', 'Gasto', ''],
-  ['Deudas', 'Gasto', ''],
-  ['Ahorro / Inversión', 'Gasto', ''],
-  ['Otros gastos', 'Gasto', ''],
+const DEFAULT_CENTROS = [
+  ['Casa', '🏠', '#338ced'], ['Familia', '👨‍👩‍👧', '#e24d8b'], ['Universidad', '🎓', '#9887ef'],
+  ['Trabajo', '💼', '#00a888'], ['Paseo', '🏖️', '#d28e05'], ['Comida', '🍽️', '#e76624'],
+  ['Moto', '🏍️', '#eb6263'], ['Antojos', '🍦', '#e24d8b'], ['Salud', '🩺', '#00a888'],
+  ['Ahorro', '🐷', '#0aac23', true], ['Otros', '📦', '#9c9c9c'],
 ];
 
-/** Ejecuta esta función UNA vez desde el editor para crear las hojas. */
+// ================= Instalación =================
+
+/** Ejecuta UNA vez desde el editor. Crea/actualiza hojas, datos iniciales y el recordatorio diario. */
 function setup() {
+  Object.keys(ENTITIES).forEach((k) => ensureSheet_(ENTITIES[k].sheet, ENTITIES[k].headers));
+  const cfg = ensureSheet_(CONFIG_SHEET, ['clave', 'valor']);
+  if (cfg.getLastRow() < 2) cfg.getRange(2, 1, Object.keys(DEFAULT_CONFIG).length, 2).setValues(Object.entries(DEFAULT_CONFIG));
+
+  if (readAll_('centros').length === 0) {
+    DEFAULT_CENTROS.forEach((c, i) => upsert_('centros', { nombre: c[0], icono: c[1], color: c[2], esAhorro: !!c[3], activo: true, orden: i + 1, topeMensual: 0 }));
+  }
+  if (readAll_('cuentas').length === 0) {
+    upsert_('cuentas', { nombre: 'Efectivo', tipo: 'Efectivo', activa: true, color: '#9c9c9c' });
+  }
+  // Migración desde la versión 1 (hoja "Categorias").
+  const old = SpreadsheetApp.getActiveSpreadsheet().getSheetByName('Categorias');
+  if (old) old.setName('Categorias_v1_respaldo');
+
+  installTriggers();
+  const p = PropertiesService.getScriptProperties();
+  ['OWNER_EMAIL', 'CLIENT_ID'].forEach((k) => { if (!p.getProperty(k)) Logger.log('⚠️ Falta la propiedad ' + k); });
+  Logger.log('✅ Listo.');
+}
+
+/** Crea el recordatorio diario (7 a.m.). */
+function installTriggers() {
+  ScriptApp.getProjectTriggers().filter((t) => t.getHandlerFunction() === 'dailyAlerts').forEach((t) => ScriptApp.deleteTrigger(t));
+  ScriptApp.newTrigger('dailyAlerts').timeBased().everyDays(1).atHour(7).create();
+}
+
+function ensureSheet_(name, headers) {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
-  let mov = ss.getSheetByName(SHEET_MOV);
-  if (!mov) {
-    mov = ss.insertSheet(SHEET_MOV);
-    mov.appendRow(MOV_HEADERS);
-    mov.setFrozenRows(1);
-    mov.getRange('B:B').setNumberFormat('yyyy-mm-dd');
-    mov.getRange('F:F').setNumberFormat('#,##0.00');
-  }
-  let cat = ss.getSheetByName(SHEET_CAT);
-  if (!cat) {
-    cat = ss.insertSheet(SHEET_CAT);
-    cat.appendRow(CAT_HEADERS);
-    cat.setFrozenRows(1);
-    cat.getRange(2, 1, DEFAULT_CATEGORIES.length, 3).setValues(DEFAULT_CATEGORIES);
-  }
-  const props = PropertiesService.getScriptProperties();
-  if (!props.getProperty('OWNER_EMAIL')) {
-    Logger.log('Falta la propiedad OWNER_EMAIL en Propiedades del script.');
-  }
-  if (!props.getProperty('CLIENT_ID')) {
-    Logger.log('Falta la propiedad CLIENT_ID en Propiedades del script.');
-  }
-  Logger.log('Listo: hojas creadas.');
+  let sh = ss.getSheetByName(name);
+  if (!sh) { sh = ss.insertSheet(name); sh.appendRow(headers); sh.setFrozenRows(1); return sh; }
+  const current = sh.getRange(1, 1, 1, Math.max(1, sh.getLastColumn())).getValues()[0].map(String);
+  headers.filter((h) => current.indexOf(h) === -1).forEach((h) => { sh.getRange(1, sh.getLastColumn() + 1).setValue(h); });
+  return sh;
 }
 
-// ---------- Entrada HTTP ----------
+// ================= HTTP =================
 
-function doGet() {
-  return json_({ ok: true, service: 'finanzas', message: 'Usa POST con un token.' });
-}
+function doGet() { return json_({ ok: true, service: 'finanzas-v2' }); }
 
 function doPost(e) {
   try {
     const body = JSON.parse((e && e.postData && e.postData.contents) || '{}');
     const user = verifyToken_(body.token);
     if (!user) return json_({ ok: false, error: 'unauthorized' });
-
     const p = body.payload || {};
     switch (body.action) {
-      case 'whoami':     return json_({ ok: true, data: { email: user.email, name: user.name } });
-      case 'categories': return json_({ ok: true, data: listCategories_() });
-      case 'list':       return json_({ ok: true, data: listMovements_(p.month) });
-      case 'add':        return json_({ ok: true, data: addMovement_(p) });
-      case 'delete':     return json_({ ok: true, data: deleteMovement_(p.id) });
-      case 'summary':    return json_({ ok: true, data: summary_(p.year) });
-      default:           return json_({ ok: false, error: 'unknown_action' });
+      case 'bootstrap': return json_({ ok: true, data: bootstrap_(user) });
+      case 'save': return json_({ ok: true, data: upsert_(entity_(p.entity), p.record || {}) });
+      case 'delete': return json_({ ok: true, data: remove_(entity_(p.entity), p.id) });
+      case 'saveConfig': return json_({ ok: true, data: saveConfig_(p.config || {}) });
+      case 'scanReceipt': return json_({ ok: true, data: scanReceipt_(p.image, p.mime) });
+      case 'testAlerts': return json_({ ok: true, data: dailyAlerts(true) });
+      default: return json_({ ok: false, error: 'unknown_action' });
     }
   } catch (err) {
-    return json_({ ok: false, error: String(err && err.message || err) });
+    return json_({ ok: false, error: String((err && err.message) || err) });
   }
 }
 
-// ---------- Autenticación ----------
+function entity_(name) { if (!ENTITIES[name]) throw new Error('entidad inválida'); return name; }
+
+function bootstrap_(user) {
+  const p = PropertiesService.getScriptProperties();
+  const prov = (p.getProperty('AI_PROVIDER') || '').toLowerCase();
+  const key = prov === 'claude' ? p.getProperty('ANTHROPIC_API_KEY') : p.getProperty('GEMINI_API_KEY');
+  return {
+    user: user,
+    movimientos: readAll_('movimientos'),
+    centros: readAll_('centros'),
+    cuentas: readAll_('cuentas'),
+    metas: readAll_('metas'),
+    config: readConfig_(),
+    ia: { configurada: !!(prov && key), proveedor: prov || null },
+  };
+}
+
+// ================= Autenticación =================
 
 function verifyToken_(token) {
   if (!token || typeof token !== 'string') return null;
@@ -98,45 +124,32 @@ function verifyToken_(token) {
   if (!owner || !clientId) throw new Error('server_not_configured');
 
   const cache = CacheService.getScriptCache();
-  const key = 'tok_' + Utilities.base64EncodeWebSafe(
-    Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, token)).slice(0, 40);
+  const key = 'tok_' + Utilities.base64EncodeWebSafe(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, token)).slice(0, 40);
   const cached = cache.get(key);
   if (cached) return JSON.parse(cached);
 
-  // Google valida firma y expiración; nosotros validamos audiencia, emisor y correo.
-  const res = UrlFetchApp.fetch(
-    'https://oauth2.googleapis.com/tokeninfo?id_token=' + encodeURIComponent(token),
-    { muteHttpExceptions: true });
+  const res = UrlFetchApp.fetch('https://oauth2.googleapis.com/tokeninfo?id_token=' + encodeURIComponent(token), { muteHttpExceptions: true });
   if (res.getResponseCode() !== 200) return null;
   const info = JSON.parse(res.getContentText());
+  const ok = (info.iss === 'accounts.google.com' || info.iss === 'https://accounts.google.com') &&
+    info.aud === clientId &&
+    String(info.email || '').toLowerCase() === owner &&
+    (info.email_verified === true || info.email_verified === 'true') &&
+    Number(info.exp) * 1000 > Date.now();
+  if (!ok) return null;
 
-  const issOk = info.iss === 'accounts.google.com' || info.iss === 'https://accounts.google.com';
-  const audOk = info.aud === clientId;
-  const emailOk = String(info.email || '').toLowerCase() === owner;
-  const verifiedOk = info.email_verified === true || info.email_verified === 'true';
-  const notExpired = Number(info.exp) * 1000 > Date.now();
-  if (!(issOk && audOk && emailOk && verifiedOk && notExpired)) return null;
-
-  const user = { email: info.email, name: info.name || '' };
+  const user = { email: info.email, name: info.name || '', picture: info.picture || '' };
   const ttl = Math.max(0, Math.min(600, Number(info.exp) - Math.floor(Date.now() / 1000) - 30));
   if (ttl > 0) cache.put(key, JSON.stringify(user), ttl);
   return user;
 }
 
-// ---------- Datos ----------
+// ================= Datos =================
 
-function sheet_(name) {
-  const sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(name);
-  if (!sh) throw new Error('Ejecuta setup() primero: falta la hoja ' + name);
+function sheetOf_(ent) {
+  const sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(ENTITIES[ent].sheet);
+  if (!sh) throw new Error('Ejecuta setup() primero');
   return sh;
-}
-
-function rows_(name) {
-  const values = sheet_(name).getDataRange().getValues();
-  const headers = values.shift();
-  return values
-    .filter(r => r.some(c => c !== ''))
-    .map(r => Object.fromEntries(headers.map((h, i) => [h, r[i]])));
 }
 
 function fmtDate_(d) {
@@ -144,92 +157,223 @@ function fmtDate_(d) {
   return String(d || '').slice(0, 10);
 }
 
-function listCategories_() {
-  return rows_(SHEET_CAT).map(c => ({
-    nombre: String(c.nombre),
-    tipo: String(c.tipo),
-    presupuesto_mensual: Number(c.presupuesto_mensual) || 0,
-  }));
+function readAll_(ent) {
+  const values = sheetOf_(ent).getDataRange().getValues();
+  const headers = values.shift().map(String);
+  return values.filter((r) => r[0] !== '').map((r) => {
+    const o = {};
+    headers.forEach((h, i) => {
+      let v = r[i];
+      if (DATES.indexOf(h) >= 0) v = fmtDate_(v);
+      else if (NUMERIC.indexOf(h) >= 0) v = v === '' ? 0 : Number(v);
+      else if (BOOLEAN.indexOf(h) >= 0) v = v === true || v === 'TRUE' || v === 'true';
+      else if (v instanceof Date) v = v.toISOString();
+      else v = String(v);
+      o[h] = v;
+    });
+    o.id = String(o.id);
+    return o;
+  });
 }
 
-function listMovements_(month) {
-  // month: 'YYYY-MM' (opcional)
-  return rows_(SHEET_MOV)
-    .map(m => ({
-      id: String(m.id),
-      fecha: fmtDate_(m.fecha),
-      tipo: String(m.tipo),
-      categoria: String(m.categoria),
-      descripcion: String(m.descripcion),
-      monto: Number(m.monto) || 0,
-      metodo: String(m.metodo || ''),
-    }))
-    .filter(m => !month || m.fecha.slice(0, 7) === month)
-    .sort((a, b) => b.fecha.localeCompare(a.fecha));
+function clean_(v) { return String(v == null ? '' : v).replace(/^[=+\-@]/, "'$&").slice(0, 300); }
+
+function normalize_(ent, rec) {
+  const out = {};
+  ENTITIES[ent].headers.forEach((h) => {
+    if (!(h in rec)) return;
+    let v = rec[h];
+    if (NUMERIC.indexOf(h) >= 0) { v = Number(v); if (!isFinite(v)) v = 0; }
+    else if (BOOLEAN.indexOf(h) >= 0) v = v === true || v === 'true' || v === 'TRUE';
+    else if (DATES.indexOf(h) >= 0) { v = String(v || ''); if (v && !/^\d{4}-\d{2}-\d{2}$/.test(v)) throw new Error('fecha inválida'); }
+    else v = clean_(v);
+    out[h] = v;
+  });
+  if (ent === 'movimientos') {
+    if (['Ingreso', 'Gasto'].indexOf(rec.tipo) < 0) throw new Error('tipo inválido');
+    if (!(Number(rec.monto) > 0)) throw new Error('monto inválido');
+    if (!out.fecha) throw new Error('fecha requerida');
+    if (!out.cuotas) out.cuotas = 1;
+  }
+  if ((ent === 'centros' || ent === 'cuentas' || ent === 'metas') && !String(rec.nombre || '').trim()) throw new Error('nombre requerido');
+  return out;
 }
 
-function addMovement_(p) {
-  const tipo = p.tipo === 'Ingreso' ? 'Ingreso' : p.tipo === 'Gasto' ? 'Gasto' : null;
-  const monto = Number(p.monto);
-  const fecha = String(p.fecha || '');
-  if (!tipo) throw new Error('tipo inválido');
-  if (!(monto > 0)) throw new Error('monto inválido');
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(fecha)) throw new Error('fecha inválida');
-
-  const clean = s => String(s || '').replace(/^[=+\-@]/, "'$&").slice(0, 200); // evita fórmulas inyectadas
-  const id = Utilities.getUuid();
+function upsert_(ent, rec) {
   const lock = LockService.getScriptLock();
-  lock.waitLock(10000);
+  lock.waitLock(15000);
   try {
-    sheet_(SHEET_MOV).appendRow([
-      id, fecha, tipo, clean(p.categoria), clean(p.descripcion), monto, clean(p.metodo), new Date(),
-    ]);
+    const sh = sheetOf_(ent);
+    const headers = sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0].map(String);
+    const data = normalize_(ent, rec);
+    let id = rec.id ? String(rec.id) : '';
+    let rowIdx = -1;
+    if (id && sh.getLastRow() > 1) {
+      const ids = sh.getRange(2, 1, sh.getLastRow() - 1, 1).getValues();
+      for (let i = 0; i < ids.length; i++) if (String(ids[i][0]) === id) { rowIdx = i + 2; break; }
+    }
+    if (!id) id = Utilities.getUuid();
+    data.id = id;
+    if (rowIdx === -1) {
+      if (headers.indexOf('creado') >= 0) data.creado = new Date();
+      sh.appendRow(headers.map((h) => (h in data ? data[h] : '')));
+    } else {
+      const row = sh.getRange(rowIdx, 1, 1, headers.length).getValues()[0];
+      headers.forEach((h, i) => { if (h in data && h !== 'creado') row[i] = data[h]; });
+      sh.getRange(rowIdx, 1, 1, headers.length).setValues([row]);
+    }
+    return { id: id };
   } finally {
     lock.releaseLock();
   }
-  return { id };
 }
 
-function deleteMovement_(id) {
+function remove_(ent, id) {
   if (!id) throw new Error('id requerido');
-  const sh = sheet_(SHEET_MOV);
-  const ids = sh.getRange(2, 1, Math.max(sh.getLastRow() - 1, 1), 1).getValues();
-  for (let i = 0; i < ids.length; i++) {
-    if (String(ids[i][0]) === String(id)) {
-      sh.deleteRow(i + 2);
-      return { deleted: id };
-    }
+  const lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    const sh = sheetOf_(ent);
+    if (sh.getLastRow() < 2) throw new Error('no encontrado');
+    const ids = sh.getRange(2, 1, sh.getLastRow() - 1, 1).getValues();
+    for (let i = 0; i < ids.length; i++) if (String(ids[i][0]) === String(id)) { sh.deleteRow(i + 2); return { deleted: id }; }
+    throw new Error('no encontrado');
+  } finally {
+    lock.releaseLock();
   }
-  throw new Error('no encontrado');
 }
 
-/** Resumen mensual del año: ingresos, gastos, saldo y gasto por categoría. */
-function summary_(year) {
-  const y = String(year || new Date().getFullYear());
-  const months = {};
-  for (let i = 1; i <= 12; i++) {
-    const k = y + '-' + String(i).padStart(2, '0');
-    months[k] = { mes: k, ingresos: 0, gastos: 0, saldo: 0, porCategoria: {} };
-  }
-  listMovements_().forEach(m => {
-    const k = m.fecha.slice(0, 7);
-    if (!months[k]) return;
-    if (m.tipo === 'Ingreso') months[k].ingresos += m.monto;
-    else {
-      months[k].gastos += m.monto;
-      months[k].porCategoria[m.categoria] = (months[k].porCategoria[m.categoria] || 0) + m.monto;
-    }
+function readConfig_() {
+  const sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(CONFIG_SHEET);
+  const cfg = Object.assign({}, DEFAULT_CONFIG);
+  if (sh) sh.getDataRange().getValues().slice(1).forEach((r) => { if (r[0] !== '') cfg[String(r[0])] = r[1]; });
+  cfg.limiteUso = Number(cfg.limiteUso) || 30;
+  cfg.diasAviso = Number(cfg.diasAviso) || 3;
+  cfg.emailAlertas = cfg.emailAlertas === true || cfg.emailAlertas === 'TRUE' || cfg.emailAlertas === 'true';
+  return cfg;
+}
+
+function saveConfig_(newCfg) {
+  const merged = readConfig_();
+  Object.keys(DEFAULT_CONFIG).forEach((k) => {
+    if (!(k in newCfg)) return;
+    const t = typeof DEFAULT_CONFIG[k];
+    merged[k] = t === 'number' ? Number(newCfg[k]) || DEFAULT_CONFIG[k] : t === 'boolean' ? newCfg[k] === true || newCfg[k] === 'true' : clean_(newCfg[k]);
   });
-  let acumulado = 0;
-  return Object.values(months).map(mo => {
-    mo.saldo = mo.ingresos - mo.gastos;
-    acumulado += mo.saldo;
-    mo.acumulado = acumulado;
-    return mo;
+  const sh = ensureSheet_(CONFIG_SHEET, ['clave', 'valor']);
+  if (sh.getLastRow() > 1) sh.getRange(2, 1, sh.getLastRow() - 1, 2).clearContent();
+  const rows = Object.keys(DEFAULT_CONFIG).map((k) => [k, merged[k]]);
+  sh.getRange(2, 1, rows.length, 2).setValues(rows);
+  return merged;
+}
+
+// ================= Lectura de facturas con IA =================
+
+function scanReceipt_(imageB64, mime) {
+  if (!imageB64) throw new Error('imagen requerida');
+  if (['image/jpeg', 'image/png', 'image/webp'].indexOf(mime) < 0) throw new Error('formato no soportado');
+  if (imageB64.length > 8 * 1024 * 1024) throw new Error('imagen muy grande');
+  const p = PropertiesService.getScriptProperties();
+  const prov = (p.getProperty('AI_PROVIDER') || 'gemini').toLowerCase();
+  const centros = readAll_('centros').filter((c) => c.activo !== false).map((c) => c.nombre);
+  const hoy = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd');
+
+  const prompt =
+    'Eres un asistente contable. Analiza la imagen: puede ser una factura, recibo o tiquete de compra (egreso) ' +
+    'o un comprobante/desprendible de pago de nómina o transferencia recibida (ingreso). Responde SOLO con JSON válido, sin texto extra, con esta forma: ' +
+    '{"tipo":"Gasto"|"Ingreso","fecha":"YYYY-MM-DD","comercio":string,"descripcion":string,"total":number,"moneda":string,' +
+    '"medioPago":"Efectivo"|"Débito"|"Crédito"|"Desconocido","ultimos4":string,"cuotas":number,"centroSugerido":string,' +
+    '"items":[{"descripcion":string,"cantidad":number,"valor":number}],"impuestos":number,"confianza":"alta"|"media"|"baja","notas":string}. ' +
+    'Reglas: montos como números sin separadores de miles ni símbolo (ej. 125000.5); "valor" de cada ítem es el total de esa línea. ' +
+    'Para nómina, total = neto pagado e items = devengados y deducciones (deducciones con valor negativo). ' +
+    'Si no ves la fecha usa ' + hoy + '. Si el recibo muestra número de cuotas, ponlo; si no, 1. ' +
+    'centroSugerido debe ser uno de: ' + JSON.stringify(centros) + '. Si algo no es legible, déjalo vacío y explícalo en notas.';
+
+  const text = prov === 'claude' ? callClaude_(p, prompt, imageB64, mime) : callGemini_(p, prompt, imageB64, mime);
+  const m = String(text).replace(/```json|```/g, '').match(/\{[\s\S]*\}/);
+  if (!m) throw new Error('La IA no devolvió datos legibles');
+  return JSON.parse(m[0]);
+}
+
+function callGemini_(p, prompt, b64, mime) {
+  const key = p.getProperty('GEMINI_API_KEY');
+  if (!key) throw new Error('Falta GEMINI_API_KEY en Propiedades del script');
+  const model = p.getProperty('GEMINI_MODEL') || 'gemini-flash-latest';
+  const res = UrlFetchApp.fetch('https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(model) + ':generateContent', {
+    method: 'post', contentType: 'application/json', muteHttpExceptions: true,
+    headers: { 'x-goog-api-key': key },
+    payload: JSON.stringify({
+      contents: [{ parts: [{ text: prompt }, { inline_data: { mime_type: mime, data: b64 } }] }],
+      generationConfig: { responseMimeType: 'application/json', temperature: 0 },
+    }),
   });
+  const data = JSON.parse(res.getContentText());
+  if (res.getResponseCode() !== 200) throw new Error('Gemini: ' + ((data.error && data.error.message) || res.getResponseCode()));
+  return data.candidates[0].content.parts.map((x) => x.text || '').join('');
+}
+
+function callClaude_(p, prompt, b64, mime) {
+  const key = p.getProperty('ANTHROPIC_API_KEY');
+  if (!key) throw new Error('Falta ANTHROPIC_API_KEY en Propiedades del script');
+  const model = p.getProperty('CLAUDE_MODEL') || 'claude-haiku-5-5';
+  const res = UrlFetchApp.fetch('https://api.anthropic.com/v1/messages', {
+    method: 'post', contentType: 'application/json', muteHttpExceptions: true,
+    headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01' },
+    payload: JSON.stringify({
+      model: model, max_tokens: 2000,
+      messages: [{ role: 'user', content: [{ type: 'image', source: { type: 'base64', media_type: mime, data: b64 } }, { type: 'text', text: prompt }] }],
+    }),
+  });
+  const data = JSON.parse(res.getContentText());
+  if (res.getResponseCode() !== 200) throw new Error('Claude: ' + ((data.error && data.error.message) || res.getResponseCode()));
+  return data.content.filter((c) => c.type === 'text').map((c) => c.text).join('');
+}
+
+// ================= Recordatorios diarios por correo =================
+
+/** Se ejecuta todos los días a las 7 a.m. (y desde Ajustes > "Enviar prueba"). */
+function dailyAlerts(forzar) {
+  forzar = forzar === true;
+  const cfg = readConfig_();
+  if (!cfg.emailAlertas && !forzar) return { enviado: false, motivo: 'desactivado' };
+  const owner = PropertiesService.getScriptProperties().getProperty('OWNER_EMAIL');
+  const C = FinCalc; // definido en FinCalc.gs
+  const hoy = C.today();
+  const aviso = cfg.diasAviso;
+  const movs = readAll_('movimientos');
+  const centros = readAll_('centros');
+  const fmt = (n) => '$' + Math.round(n).toString().replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+  const alertas = [];
+
+  C.estadoMetas(readAll_('metas'), movs, hoy).forEach((m) => {
+    if (m.vencida) alertas.push('🐷 Ahorro atrasado: <b>' + m.nombre + '</b> (' + fmt(m.monto) + ') tocaba el ' + m.proximaFecha + '.');
+    else if (m.diasParaAporte <= aviso) alertas.push('🐷 Ahorro: <b>' + m.nombre + '</b> (' + fmt(m.monto) + ') ' + (m.hoyToca ? '<b>hoy</b>' : 'en ' + m.diasParaAporte + ' día(s), el ' + m.proximaFecha) + '.');
+  });
+
+  readAll_('cuentas').filter((c) => c.tipo === 'Crédito' && c.activa !== false).forEach((t) => {
+    const e = C.estadoTarjeta(t, movs, { hoy: hoy, limiteUso: cfg.limiteUso });
+    if (e.diasAlPago <= aviso && e.valorProximoPago > 0) alertas.push('💳 <b>' + t.nombre + '</b>: paga ' + fmt(e.valorProximoPago) + (e.diasAlPago === 0 ? ' <b>hoy</b>' : ' antes del ' + e.proximoPago) + '.');
+    if (e.diasAlCorte === 0) alertas.push('💳 <b>' + t.nombre + '</b>: hoy es el corte. Desde mañana tus compras se pagan en ~' + e.diasFinanciacionMejor + ' días.');
+    else if (e.diasAlCorte <= aviso) alertas.push('💳 <b>' + t.nombre + '</b>: corte en ' + e.diasAlCorte + ' día(s). Si puedes, espera al ' + e.mejorDia + ' para comprar.');
+    if (e.uso >= 0.7) alertas.push('⚠️ <b>' + t.nombre + '</b>: usas el ' + Math.round(e.uso * 100) + '% del cupo.');
+  });
+
+  const mes = hoy.slice(0, 7);
+  const delMes = movs.filter((m) => m.fecha.slice(0, 7) === mes && m.tipo === 'Gasto');
+  centros.filter((c) => Number(c.topeMensual) > 0).forEach((c) => {
+    const g = C.sum(delMes.filter((m) => m.centro === c.id), (m) => m.monto);
+    const u = g / c.topeMensual;
+    if (u >= 1) alertas.push('🚨 ' + c.icono + ' <b>' + c.nombre + '</b> superó su tope del mes: ' + fmt(g) + ' de ' + fmt(c.topeMensual) + '.');
+    else if (u >= 0.8) alertas.push('⚠️ ' + c.icono + ' <b>' + c.nombre + '</b> va en el ' + Math.round(u * 100) + '% de su tope del mes.');
+  });
+
+  if (!alertas.length && !forzar) return { enviado: false, motivo: 'sin alertas' };
+  const html = '<div style="font-family:Arial,sans-serif;font-size:14px"><h2>Recordatorios de tus finanzas</h2>' +
+    (alertas.length ? '<ul><li>' + alertas.join('</li><li>') + '</li></ul>' : '<p>Prueba enviada: hoy no tienes alertas. ✅</p>') + '</div>';
+  MailApp.sendEmail({ to: owner, subject: '💰 Finanzas: ' + (alertas.length ? alertas.length + ' recordatorio(s)' : 'prueba de recordatorios'), htmlBody: html });
+  return { enviado: true, alertas: alertas.length };
 }
 
 function json_(obj) {
-  return ContentService.createTextOutput(JSON.stringify(obj))
-    .setMimeType(ContentService.MimeType.JSON);
+  return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
 }

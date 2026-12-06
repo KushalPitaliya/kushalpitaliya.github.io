@@ -16,12 +16,12 @@
  */
 
 const ENTITIES = {
-  movimientos: { sheet: 'Movimientos', headers: ['id', 'fecha', 'tipo', 'centro', 'cuenta', 'monto', 'cuotas', 'descripcion', 'notas', 'metaId', 'creado'] },
+  movimientos: { sheet: 'Movimientos', headers: ['id', 'fecha', 'tipo', 'centro', 'cuenta', 'monto', 'cuotas', 'descripcion', 'notas', 'metaId', 'cuentaDestino', 'canal', 'refId', 'creado'] },
   centros: { sheet: 'CentrosCosto', headers: ['id', 'nombre', 'icono', 'color', 'topeMensual', 'esAhorro', 'activo', 'orden'] },
-  cuentas: { sheet: 'Cuentas', headers: ['id', 'nombre', 'tipo', 'cupo', 'diaCorte', 'diaPago', 'tasaEA', 'cuotaManejo', 'color', 'activa'] },
+  cuentas: { sheet: 'Cuentas', headers: ['id', 'nombre', 'tipo', 'cupo', 'diaCorte', 'diaPago', 'tasaEA', 'cuotaManejo', 'color', 'activa', 'saldoInicial', 'comCajero', 'comCorresponsal', 'comTransferencia', 'comConsignacion', 'retirosGratisMes'] },
   metas: { sheet: 'MetasAhorro', headers: ['id', 'nombre', 'monto', 'frecuenciaDias', 'proximaFecha', 'objetivo', 'centro', 'cuenta', 'activa'] },
 };
-const NUMERIC = ['monto', 'cuotas', 'topeMensual', 'orden', 'cupo', 'diaCorte', 'diaPago', 'tasaEA', 'cuotaManejo', 'frecuenciaDias', 'objetivo'];
+const NUMERIC = ['monto', 'cuotas', 'topeMensual', 'orden', 'cupo', 'diaCorte', 'diaPago', 'tasaEA', 'cuotaManejo', 'frecuenciaDias', 'objetivo', 'saldoInicial', 'comCajero', 'comCorresponsal', 'comTransferencia', 'comConsignacion', 'retirosGratisMes'];
 const BOOLEAN = ['esAhorro', 'activo', 'activa'];
 const DATES = ['fecha', 'proximaFecha'];
 const CONFIG_SHEET = 'Config';
@@ -44,6 +44,9 @@ function setup() {
 
   if (readAll_('centros').length === 0) {
     DEFAULT_CENTROS.forEach((c, i) => upsert_('centros', { nombre: c[0], icono: c[1], color: c[2], esAhorro: !!c[3], activo: true, orden: i + 1, topeMensual: 0 }));
+  }
+  if (!readAll_('centros').some((c) => c.nombre === 'Comisiones bancarias')) {
+    upsert_('centros', { nombre: 'Comisiones bancarias', icono: '🏦', color: '#9c9c9c', esAhorro: false, activo: true, orden: 99, topeMensual: 0 });
   }
   if (readAll_('cuentas').length === 0) {
     upsert_('cuentas', { nombre: 'Efectivo', tipo: 'Efectivo', activa: true, color: '#9c9c9c' });
@@ -190,7 +193,8 @@ function normalize_(ent, rec) {
     out[h] = v;
   });
   if (ent === 'movimientos') {
-    if (['Ingreso', 'Gasto'].indexOf(rec.tipo) < 0) throw new Error('tipo inválido');
+    if (['Ingreso', 'Gasto', 'Transferencia'].indexOf(rec.tipo) < 0) throw new Error('tipo inválido');
+    if (rec.tipo === 'Transferencia' && (!rec.cuenta || !rec.cuentaDestino || rec.cuenta === rec.cuentaDestino)) throw new Error('elige cuentas de origen y destino distintas');
     if (!(Number(rec.monto) > 0)) throw new Error('monto inválido');
     if (!out.fecha) throw new Error('fecha requerida');
     if (!out.cuotas) out.cuotas = 1;
@@ -203,7 +207,7 @@ function upsert_(ent, rec) {
   const lock = LockService.getScriptLock();
   lock.waitLock(15000);
   try {
-    const sh = sheetOf_(ent);
+    const sh = ensureSheet_(ENTITIES[ent].sheet, ENTITIES[ent].headers); // agrega columnas nuevas si faltan
     const headers = sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0].map(String);
     const data = normalize_(ent, rec);
     let id = rec.id ? String(rec.id) : '';

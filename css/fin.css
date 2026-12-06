@@ -86,6 +86,7 @@ input[type=checkbox]{width:18px;height:18px;accent-color:var(--accent)}
 .seg button{flex:1;border:0;background:none;padding:9px 10px;border-radius:9px;cursor:pointer;color:var(--muted);font-weight:600}
 .seg button.on{background:var(--surface-3);color:var(--text)}
 .seg button.on.gasto{background:rgba(231,102,36,.2);color:#ffb08a}
+.seg button.on.traslado{background:rgba(152,135,239,.2);color:#cbc2ff}
 .seg button.on.ingreso{background:rgba(51,140,237,.2);color:#a9cdfb}
 .chips{display:flex;flex-wrap:wrap;gap:8px}
 .chip{border:1px solid var(--border);background:var(--surface-2);padding:7px 12px;border-radius:999px;cursor:pointer;font-size:.88rem;color:var(--text)}

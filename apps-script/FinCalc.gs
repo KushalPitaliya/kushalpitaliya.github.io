@@ -160,6 +160,7 @@
       const b = map[keyOf(m.fecha)];
       if (!b) return;
       if (m.tipo === 'Ingreso') b.ingresos += +m.monto;
+      else if (m.tipo !== 'Gasto') return;
       else if (esAhorro(m, centrosById)) b.ahorro += +m.monto;
       else b.gastos += +m.monto;
     });
@@ -216,6 +217,60 @@
     return r;
   }
 
+  // ---------- Cuentas: saldos, traslados y comisiones ----------
+  const CANALES_RETIRO = ['Cajero', 'Corresponsal'];
+
+  /** Saldo de una cuenta de débito o efectivo: saldo inicial + ingresos − egresos ± traslados. */
+  function saldoCuenta(cuenta, movs, hasta) {
+    let s = Number(cuenta.saldoInicial) || 0;
+    movs.forEach((m) => {
+      if (hasta && m.fecha > hasta) return;
+      const v = Number(m.monto) || 0;
+      if (m.tipo === 'Ingreso' && m.cuenta === cuenta.id) s += v;
+      else if (m.tipo === 'Gasto' && m.cuenta === cuenta.id) s -= v;
+      else if (m.tipo === 'Transferencia') {
+        if (m.cuenta === cuenta.id) s -= v;
+        if (m.cuentaDestino === cuenta.id) s += v;
+      }
+    });
+    return s;
+  }
+
+  /**
+   * Comisión sugerida para un traslado según las condiciones de la cuenta.
+   * Retiro (Cajero/Corresponsal) desde débito: cobra la cuenta origen después de los retiros gratis del mes.
+   * Transferencia entre cuentas: cobra la cuenta origen (comTransferencia).
+   * Consignación a una cuenta débito: cobra la cuenta destino (comConsignacion).
+   */
+  function comisionTraslado(t, cuentasById, movs) {
+    const o = cuentasById[t.cuenta] || {}, d = cuentasById[t.cuentaDestino] || {};
+    const res = { valor: 0, pagaCuenta: '', motivo: '' };
+    if (CANALES_RETIRO.indexOf(t.canal) >= 0 && o.tipo === 'Débito') {
+      const mes = monthKey(t.fecha || today());
+      const previos = movs.filter((m) => m.tipo === 'Transferencia' && m.id !== t.id && m.cuenta === o.id &&
+        CANALES_RETIRO.indexOf(m.canal) >= 0 && monthKey(m.fecha) === mes && (m.fecha < t.fecha || (m.fecha === t.fecha && String(m.id) < String(t.id || '~')))).length;
+      const gratis = Number(o.retirosGratisMes) || 0;
+      const n = previos + 1;
+      const tarifa = Number(t.canal === 'Cajero' ? o.comCajero : o.comCorresponsal) || 0;
+      res.pagaCuenta = o.id;
+      if (n <= gratis) { res.motivo = `Retiro ${n} de ${gratis} gratis este mes en ${o.nombre}.`; return res; }
+      res.valor = tarifa;
+      res.motivo = tarifa ? `Retiro #${n} del mes en ${t.canal.toLowerCase()}${gratis ? ` (ya usaste los ${gratis} gratis)` : ''}: ${o.nombre} cobra esta comisión.` : `No has configurado la comisión por ${t.canal.toLowerCase()} de ${o.nombre}.`;
+      return res;
+    }
+    if (t.canal === 'Transferencia' && o.tipo === 'Débito') {
+      res.valor = Number(o.comTransferencia) || 0; res.pagaCuenta = o.id;
+      res.motivo = res.valor ? `${o.nombre} cobra por transferir.` : 'Sin comisión configurada para transferencias.';
+      return res;
+    }
+    if ((t.canal === 'Consignación' || t.canal === 'Corresponsal') && d.tipo === 'Débito') {
+      res.valor = Number(d.comConsignacion) || 0; res.pagaCuenta = d.id;
+      res.motivo = res.valor ? `${d.nombre} cobra por consignar.` : 'Sin comisión configurada para consignaciones.';
+      return res;
+    }
+    return res;
+  }
+
   // ---------- Metas de ahorro ----------
   function estadoMetas(metas, movs, hoy) {
     hoy = hoy || today();
@@ -238,7 +293,7 @@
     ymd, parse, today, addDays, addMonths, diffDays, startOfWeek, monthKey, daysInMonth, sum,
     tasaMensual, corteDeCompra, pagoDeCorte, planCuotas, estadoTarjeta,
     totales, inRange, porCentro, porCuenta, serie, rangoAnterior, pctCambio, recomendaciones,
-    estadoMetas, siguienteFechaMeta,
+    estadoMetas, siguienteFechaMeta, saldoCuenta, comisionTraslado, CANALES_RETIRO,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = FinCalc;
   else root.FinCalc = FinCalc;

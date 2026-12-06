@@ -25,6 +25,7 @@ Google Sheet privada (solo en tu Drive)  →  hojas "Movimientos" y "Categorias"
 - **Movimientos**: lista por día con búsqueda y filtros (mes, tipo, centro, cuenta) y exportación a CSV.
 - **Indicadores**: día, 7/15/30 días, semana, mes, año o rango personalizado; comparación con el periodo anterior; ingresos y egresos por centro; topes; recomendaciones; comparar días, meses o años (A vs. B).
 - **Tarjetas**: cupo, deuda, disponible, semáforo de uso, cuánto puedes gastar, próximo corte y pago, mejor día para comprar, intereses y cuotas pendientes.
+- **Traslados y retiros**: mueve dinero entre cuentas (débito → efectivo, efectivo → Nequi, pago de tarjeta, etc.). Según el canal (cajero, corresponsal, transferencia, consignación) calcula la comisión con las condiciones que configuraste en cada cuenta, incluidos los retiros gratis del mes, y la registra como gasto en "Comisiones bancarias". Cada cuenta muestra su saldo actual.
 - **Ahorro**: metas con frecuencia, recordatorio y registro de aportes.
 - **Ajustes**: centros de costo (crear, topes, ahorro), cuentas y tarjetas, preferencias, recordatorios y lector de facturas.
 - **Demo**: abre `finanzas.html?demo=1` para probar todo con datos de ejemplo (no guarda nada).
@@ -32,9 +33,9 @@ Google Sheet privada (solo en tu Drive)  →  hojas "Movimientos" y "Categorias"
 ## Modelo de datos (Google Sheet)
 | Hoja | Columnas |
 |---|---|
-| Movimientos | id, fecha, tipo (Ingreso/Gasto), centro, cuenta, monto, cuotas, descripcion, notas, metaId, creado |
+| Movimientos | id, fecha, tipo (Ingreso/Gasto/Transferencia), centro, cuenta, monto, cuotas, descripcion, notas, metaId, cuentaDestino, canal, refId, creado |
 | CentrosCosto | id, nombre, icono, color, topeMensual, esAhorro, activo, orden |
-| Cuentas | id, nombre, tipo (Crédito/Débito/Efectivo), cupo, diaCorte, diaPago, tasaEA, cuotaManejo, color, activa |
+| Cuentas | id, nombre, tipo (Crédito/Débito/Efectivo), cupo, diaCorte, diaPago, tasaEA, cuotaManejo, color, activa, saldoInicial, comCajero, comCorresponsal, comTransferencia, comConsignacion, retirosGratisMes |
 | MetasAhorro | id, nombre, monto, frecuenciaDias, proximaFecha, objetivo, centro, cuenta, activa |
 | Config | moneda, locale, limiteUso, diasAviso, emailAlertas |
 

@@ -10,11 +10,12 @@
       ['c1', 'Casa', '🏠', '#338ced', 1200000], ['c2', 'Familia', '👨‍👩‍👧', '#e24d8b', 300000], ['c3', 'Universidad', '🎓', '#9887ef', 500000],
       ['c4', 'Trabajo', '💼', '#00a888', 0], ['c5', 'Paseo', '🏖️', '#d28e05', 250000], ['c6', 'Comida', '🍽️', '#e76624', 600000],
       ['c7', 'Moto', '🏍️', '#eb6263', 250000], ['c8', 'Antojos', '🍦', '#e24d8b', 120000], ['c9', 'Salud', '🩺', '#00a888', 0],
-      ['c10', 'Ahorro', '🐷', '#0aac23', 0, true], ['c11', 'Otros', '📦', '#9c9c9c', 0],
+      ['c10', 'Ahorro', '🐷', '#0aac23', 0, true], ['c11', 'Otros', '📦', '#9c9c9c', 0], ['c12', 'Comisiones bancarias', '🏦', '#9c9c9c', 0],
     ].map((c, i) => ({ id: c[0], nombre: c[1], icono: c[2], color: c[3], topeMensual: c[4], esAhorro: !!c[5], activo: true, orden: i + 1 }));
     const cuentas = [
-      { id: 'k1', nombre: 'Efectivo', tipo: 'Efectivo', activa: true, color: '#6b7280' },
-      { id: 'k2', nombre: 'Débito Bancolombia', tipo: 'Débito', activa: true, color: '#d28e05' },
+      { id: 'k1', nombre: 'Efectivo', tipo: 'Efectivo', activa: true, color: '#6b7280', saldoInicial: 400000 },
+      { id: 'k2', nombre: 'Débito Bancolombia', tipo: 'Débito', activa: true, color: '#d28e05', saldoInicial: 1500000, retirosGratisMes: 2, comCajero: 6500, comCorresponsal: 4500, comTransferencia: 0, comConsignacion: 0 },
+      { id: 'k5', nombre: 'Nequi', tipo: 'Débito', activa: true, color: '#e24d8b', saldoInicial: 50000, retirosGratisMes: 0, comCajero: 0, comCorresponsal: 0 },
       { id: 'k3', nombre: 'Visa Oro', tipo: 'Crédito', cupo: 4000000, diaCorte: 15, diaPago: 5, tasaEA: 28.5, cuotaManejo: 32000, activa: true, color: '#338ced' },
       { id: 'k4', nombre: 'Mastercard', tipo: 'Crédito', cupo: 2500000, diaCorte: 28, diaPago: 15, tasaEA: 30, cuotaManejo: 25000, activa: true, color: '#9887ef' },
     ];
@@ -22,8 +23,16 @@
     const movs = [];
     let id = 1;
     const add = (fecha, tipo, centro, cuenta, monto, descripcion, cuotas, metaId) => {
-      if (fecha > hoy) return;
-      movs.push({ id: 'd' + id++, fecha, tipo, centro, cuenta, monto: Math.round(monto / 100) * 100, cuotas: cuotas || 1, descripcion, notas: '', metaId: metaId || '' });
+      if (fecha > hoy) return null;
+      const m = { id: 'd' + String(id++).padStart(5, '0'), fecha, tipo, centro, cuenta, monto: Math.round(monto / 100) * 100, cuotas: cuotas || 1, descripcion, notas: '', metaId: metaId || '', cuentaDestino: '', canal: '', refId: '' };
+      movs.push(m);
+      return m;
+    };
+    const tras = (fecha, desde, hacia, monto, canal, fee) => {
+      const t = add(fecha, 'Transferencia', '', desde, monto, canal === 'Cajero' || canal === 'Corresponsal' ? 'Retiro de efectivo' : 'Traslado');
+      if (!t) return;
+      t.cuentaDestino = hacia; t.canal = canal;
+      if (fee) { const f = add(fecha, 'Gasto', 'c12', desde, fee, 'Comisión ' + canal.toLowerCase()); f.refId = t.id; }
     };
     for (let k = 13; k >= 0; k--) {
       const base = C.addMonths(hoy.slice(0, 8) + '01', -k, 1);
@@ -44,6 +53,10 @@
       if (r() > 0.6) add(day(22), 'Gasto', 'c5', 'k3', 300000 + r() * 500000, 'Paseo fin de semana', 3);
       if (r() > 0.7) add(day(18), 'Gasto', 'c9', 'k2', 60000 + r() * 100000, 'Cita médica');
       add(day(16), 'Gasto', 'c10', 'k2', 500000, 'Ahorro quincenal', 1, 'm1');
+      tras(day(2), 'k2', 'k1', 300000, 'Cajero');
+      tras(day(12), 'k2', 'k1', 300000, 'Cajero');
+      tras(day(24), 'k2', 'k1', 250000, 'Corresponsal', 4500);
+      if (r() > 0.5) tras(day(20), 'k1', 'k5', 100000, 'Consignación');
     }
     add(C.addDays(hoy, -20), 'Gasto', 'c3', 'k4', 1800000, 'Portátil', 12);
     add(C.addDays(hoy, -3), 'Gasto', 'c7', 'k3', 650000, 'Mantenimiento moto', 6);

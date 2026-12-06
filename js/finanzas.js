@@ -45,8 +45,10 @@
   const monthName = (k) => cap(C.parse(k + '-01').toLocaleDateString('es-CO', { month: 'long', year: 'numeric' }));
   const monthShort = (k) => C.parse(k + '-01').toLocaleDateString('es-CO', { month: 'short' }).replace('.', '');
   const truthy = (v) => v === true || v === 'true' || v === 'TRUE';
+  const norm = (s) => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim();
 
   function toast(msg, ms) {
+    document.querySelectorAll('.toast').forEach((x) => x.remove());
     const t = document.createElement('div');
     t.className = 'toast';
     t.textContent = msg;
@@ -208,10 +210,12 @@
   }
 
   function recos(ev, conTarjetas) {
-    return C.recomendaciones({
+    const fees = ev.movs.filter((m) => m.refId && m.tipo === 'Gasto');
+    const extra = fees.length ? [{ nivel: 'info', texto: `Pagaste ${money(C.sum(fees, (m) => m.monto))} en ${fees.length} comisión(es) bancaria(s). Aprovecha tus retiros gratis o retira montos más grandes y menos veces.` }] : [];
+    return extra.concat(C.recomendaciones({
       tot: ev.tot, totPrev: ev.prev && ev.prev.tot, centrosRows: ev.centros, centrosPrev: ev.prev && ev.prev.centros,
       tarjetas: conTarjetas ? tarjetasConEstado() : [], metas: conTarjetas ? metasEstado() : [], fmt: money,
-    });
+    })).sort((a, b) => ['critico', 'alerta', 'info', 'bien'].indexOf(a.nivel) - ['critico', 'alerta', 'info', 'bien'].indexOf(b.nivel));
   }
 
   // ================= Componentes =================
@@ -241,7 +245,25 @@
     </div>`;
   }
 
+  const esRetiro = (m) => C.CANALES_RETIRO.indexOf(m.canal) >= 0 && (cuentasById()[m.cuentaDestino] || {}).tipo === 'Efectivo';
+  function trasladoTitulo(m) {
+    const d = cuentasById()[m.cuentaDestino] || {};
+    if (esRetiro(m)) return 'Retiro de efectivo';
+    if (d.tipo === 'Crédito' || m.canal === 'Pago de tarjeta') return 'Pago de tarjeta ' + (d.nombre || '');
+    if (m.canal === 'Consignación') return 'Consignación';
+    return 'Traslado';
+  }
   function movRow(m) {
+    if (m.tipo === 'Transferencia') {
+      const o = cuentasById()[m.cuenta] || {}, d = cuentasById()[m.cuentaDestino] || {};
+      const fee = st.data.movimientos.find((x) => x.refId === m.id);
+      return `<div class="row" data-mov="${esc(m.id)}">
+        <div class="ico">⇄</div>
+        <div class="body"><div class="title">${esc(m.descripcion || trasladoTitulo(m))}</div>
+          <div class="sub">${esc(o.nombre || '?')} → ${esc(d.nombre || '?')} · ${esc(m.canal || 'Traslado')}${fee ? ' · comisión ' + money(fee.monto) : ''}</div></div>
+        <div class="num muted">${money(m.monto)}</div>
+      </div>`;
+    }
     const c = centrosById()[m.centro] || {};
     const k = cuentasById()[m.cuenta] || {};
     const cuotas = Number(m.cuotas) > 1 ? ` · ${m.cuotas} cuotas` : '';
@@ -295,6 +317,7 @@
     $('view').innerHTML = `
       <p class="muted" style="margin:0 0 14px">Hola${nombre ? ' ' + esc(nombre) : ''} 👋 · Resumen de <b>${monthName(mesK)}</b></p>
       ${kpis(ev.tot, ev.prev.tot, ev.prev.parcial)}
+      ${saldosHtml()}
       <div class="grid g2" style="margin-top:14px">
         <div class="card"><div class="card-head"><h2>Alertas y recomendaciones</h2><button class="btn sm ghost" data-go="indicadores">Ver más →</button></div>${alertList(recos(ev, true), 6)}</div>
         <div class="card"><div class="card-head"><h2>Centros de costo del mes</h2><button class="btn sm ghost" data-go="ajustes">Topes</button></div>${topeRows(ev.centros)}</div>
@@ -328,6 +351,15 @@
       fmt: money, height: 230, title: 'Ingresos y gastos por mes',
     });
     bindRows($('view'));
+    if ($('homeTraslado')) $('homeTraslado').addEventListener('click', () => openMovModal(null, { tipo: 'Transferencia' }));
+  }
+
+  function saldosHtml() {
+    const ctas = cuentasActivas().filter((c) => c.tipo !== 'Crédito');
+    if (!ctas.length) return '';
+    return `<div class="card" style="margin-top:14px"><div class="card-head"><h2>Saldos en tus cuentas</h2><button class="btn sm ghost" id="homeTraslado">⇄ Traslado o retiro</button></div>
+      <div class="chips">${ctas.map((c) => { const v = C.saldoCuenta(c, st.data.movimientos); return `<span class="chip" style="cursor:default">${c.tipo === 'Efectivo' ? '💵' : '🏦'} ${esc(c.nombre)}: <b class="num" style="color:${v < 0 ? '#ff8a8a' : 'inherit'}">${money(v)}</b></span>`; }).join('')}
+      <span class="chip" style="cursor:default;border-color:var(--accent)">Total: <b class="num">${money(C.sum(ctas, (c) => C.saldoCuenta(c, st.data.movimientos)))}</b></span></div></div>`;
   }
 
   function metaStatus(m) {
@@ -344,7 +376,7 @@
     const ctas = cuentasById();
     return st.data.movimientos.filter((m) =>
       (!f.mes || m.fecha.slice(0, 7) === f.mes) &&
-      (!f.tipo || m.tipo === f.tipo) && (!f.centro || m.centro === f.centro) && (!f.cuenta || m.cuenta === f.cuenta) &&
+      (!f.tipo || m.tipo === f.tipo) && (!f.centro || m.centro === f.centro) && (!f.cuenta || m.cuenta === f.cuenta || m.cuentaDestino === f.cuenta) &&
       (!q || [m.descripcion, m.notas, centroLabel(m.centro), (ctas[m.cuenta] || {}).nombre, m.monto].join(' ').toLowerCase().includes(q)))
       .sort((a, b) => b.fecha.localeCompare(a.fecha));
   }
@@ -356,7 +388,7 @@
         <input type="search" id="fQ" placeholder="🔎 Buscar…" value="${esc(f.q)}" />
         <input type="month" id="fMes" value="${esc(f.mes)}" aria-label="Mes" />
         <button class="btn sm ${f.mes ? '' : 'primary'}" id="fTodo">Todo</button>
-        <select id="fTipo" aria-label="Tipo"><option value="">Ingresos y egresos</option><option value="Ingreso" ${f.tipo === 'Ingreso' ? 'selected' : ''}>Ingresos</option><option value="Gasto" ${f.tipo === 'Gasto' ? 'selected' : ''}>Egresos</option></select>
+        <select id="fTipo" aria-label="Tipo"><option value="">Todos los tipos</option><option value="Ingreso" ${f.tipo === 'Ingreso' ? 'selected' : ''}>Ingresos</option><option value="Gasto" ${f.tipo === 'Gasto' ? 'selected' : ''}>Egresos</option><option value="Transferencia" ${f.tipo === 'Transferencia' ? 'selected' : ''}>Traslados</option></select>
         <select id="fCentro" aria-label="Centro"><option value="">Todos los centros</option>${centros().map((c) => `<option value="${esc(c.id)}" ${f.centro === c.id ? 'selected' : ''}>${esc(c.icono)} ${esc(c.nombre)}</option>`).join('')}</select>
         <select id="fCuenta" aria-label="Cuenta"><option value="">Todas las cuentas</option>${st.data.cuentas.map((c) => `<option value="${esc(c.id)}" ${f.cuenta === c.id ? 'selected' : ''}>${esc(c.nombre)}</option>`).join('')}</select>
         <button class="btn sm" id="fCsv">⬇ CSV</button>
@@ -372,7 +404,7 @@
       list.forEach((m) => {
         if (m.fecha !== day) {
           day = m.fecha;
-          const neto = C.sum(list.filter((x) => x.fecha === day), (x) => (x.tipo === 'Ingreso' ? 1 : -1) * x.monto);
+          const neto = C.sum(list.filter((x) => x.fecha === day), (x) => (x.tipo === 'Ingreso' ? 1 : x.tipo === 'Gasto' ? -1 : 0) * x.monto);
           html += `<div class="day-head"><span>${dateLong(day)}</span><span class="num">${neto >= 0 ? '+' : '−'}${money(Math.abs(neto))}</span></div>`;
         }
         html += movRow(m);
@@ -391,9 +423,9 @@
   }
 
   function exportCsv(list) {
-    const cols = ['fecha', 'tipo', 'centro', 'cuenta', 'monto', 'cuotas', 'descripcion', 'notas'];
+    const cols = ['fecha', 'tipo', 'centro', 'cuenta', 'monto', 'cuotas', 'descripcion', 'notas', 'cuentaDestino', 'canal'];
     const q = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-    const rows = list.map((m) => [m.fecha, m.tipo, (centrosById()[m.centro] || {}).nombre, (cuentasById()[m.cuenta] || {}).nombre, m.monto, m.cuotas, m.descripcion, m.notas].map(q).join(';'));
+    const rows = list.map((m) => [m.fecha, m.tipo, (centrosById()[m.centro] || {}).nombre, (cuentasById()[m.cuenta] || {}).nombre, m.monto, m.cuotas, m.descripcion, m.notas, (cuentasById()[m.cuentaDestino] || {}).nombre, m.canal].map(q).join(';'));
     const blob = new Blob(['﻿' + cols.join(';') + '\n' + rows.join('\n')], { type: 'text/csv;charset=utf-8' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
@@ -628,15 +660,25 @@
           <div class="btn-row" style="margin-top:12px"><button class="btn sm" data-edit-cuenta="${esc(t.id)}">Editar tarjeta</button></div>
         </div>`;
       }).join('')}</div>
-      <h2 class="section-title">Débito y efectivo</h2>
+      <div class="toolbar" style="margin-top:26px"><h2 style="margin:0;flex:1;font-size:1.05rem">Débito y efectivo</h2><button class="btn sm" id="addTraslado">⇄ Nuevo traslado o retiro</button></div>
       <div class="grid g3">${otras.map((k) => {
-        const ms = movMes.filter((m) => m.cuenta === k.id);
+        const ms = movMes.filter((m) => m.cuenta === k.id || m.cuentaDestino === k.id);
+        const comMes = C.sum(movMes.filter((m) => m.refId && m.cuenta === k.id), (m) => m.monto);
+        const retiros = movMes.filter((m) => m.tipo === 'Transferencia' && m.cuenta === k.id && C.CANALES_RETIRO.indexOf(m.canal) >= 0).length;
+        const saldo = C.saldoCuenta(k, st.data.movimientos);
         return `<div class="card"><div class="card-head"><div><b>${esc(k.nombre)}</b><div class="small muted">${esc(k.tipo)}</div></div><button class="btn sm ghost" data-edit-cuenta="${esc(k.id)}">Editar</button></div>
-          <div class="facts" style="margin-top:0"><div><div class="k">Ingresos del mes</div><b class="num">${money(C.sum(ms.filter((m) => m.tipo === 'Ingreso'), (m) => m.monto))}</b></div>
-          <div><div class="k">Egresos del mes</div><b class="num">${money(C.sum(ms.filter((m) => m.tipo === 'Gasto'), (m) => m.monto))}</b></div></div></div>`;
+          <div class="k small muted">Saldo actual</div><div class="num" style="font-size:1.4rem;font-weight:700;color:${saldo < 0 ? '#ff8a8a' : 'inherit'}">${money(saldo)}</div>
+          <div class="facts"><div><div class="k">Ingresos del mes</div><b class="num">${money(C.sum(ms.filter((m) => m.tipo === 'Ingreso' && m.cuenta === k.id), (m) => m.monto))}</b></div>
+          <div><div class="k">Egresos del mes</div><b class="num">${money(C.sum(ms.filter((m) => m.tipo === 'Gasto' && m.cuenta === k.id), (m) => m.monto))}</b></div>
+          <div><div class="k">Traslados recibidos</div><b class="num">${money(C.sum(ms.filter((m) => m.tipo === 'Transferencia' && m.cuentaDestino === k.id), (m) => m.monto))}</b></div>
+          <div><div class="k">Traslados enviados</div><b class="num">${money(C.sum(ms.filter((m) => m.tipo === 'Transferencia' && m.cuenta === k.id), (m) => m.monto))}</b></div>
+          ${k.tipo === 'Débito' ? `<div><div class="k">Retiros del mes</div><b>${retiros}${Number(k.retirosGratisMes) ? ` de ${k.retirosGratisMes} gratis` : ''}</b></div>
+          <div><div class="k">Comisiones del mes</div><b class="num">${money(comMes)}</b></div>` : ''}</div>
+          ${Number(k.saldoInicial) || ms.length ? '' : '<p class="small muted" style="margin:10px 0 0">Tip: pon el saldo inicial en Editar para ver tu saldo real.</p>'}</div>`;
       }).join('') || '<div class="card empty">Sin cuentas de débito o efectivo.</div>'}</div>`;
 
     $('addCard').addEventListener('click', () => openCuentaForm());
+    $('addTraslado').addEventListener('click', () => openMovModal(null, { tipo: 'Transferencia' }));
     $('view').querySelectorAll('[data-edit-cuenta]').forEach((b) => b.addEventListener('click', () => openCuentaForm(st.data.cuentas.find((c) => c.id === b.dataset.editCuenta))));
   }
 
@@ -872,17 +914,24 @@
 
   function openCuentaForm(k) {
     const credit = (r) => r.tipo === 'Crédito';
+    const debit = (r) => r.tipo === 'Débito';
     entityForm({
       title: k ? 'Editar cuenta o tarjeta' : 'Nueva cuenta o tarjeta', entity: 'cuentas', record: k || { tipo: 'Crédito', activa: true, color: '#338ced', diaCorte: 15, diaPago: 5 },
       canDelete: true, deleteMsg: '¿Eliminar esta cuenta? Los movimientos que la usan quedarán sin cuenta. También puedes desactivarla.',
       fields: [
-        { k: 'nombre', label: 'Nombre', required: true, attrs: 'maxlength="40" placeholder="Ej. Visa Bancolombia 1234"' },
+        { k: 'nombre', label: 'Nombre', required: true, attrs: 'maxlength="40" placeholder="Ej. Bancolombia ahorros, Nequi, Visa 1234"' },
         { k: 'tipo', label: 'Tipo', type: 'select', options: ['Crédito', 'Débito', 'Efectivo'] },
         { k: 'cupo', label: 'Cupo total', type: 'number', attrs: 'min="0" step="1000" inputmode="numeric"', showIf: credit, required: true },
         { k: 'tasaEA', label: 'Tasa de interés (% E.A.)', type: 'number', attrs: 'min="0" step="0.01" inputmode="decimal"', showIf: credit, help: 'Ej. 28.5. Se convierte a tasa mensual.' },
         { k: 'diaCorte', label: 'Día de corte', type: 'number', attrs: 'min="1" max="31"', showIf: credit, required: true },
         { k: 'diaPago', label: 'Día límite de pago', type: 'number', attrs: 'min="1" max="31"', showIf: credit, required: true },
         { k: 'cuotaManejo', label: 'Cuota de manejo mensual', type: 'number', attrs: 'min="0" step="100" inputmode="numeric"', showIf: credit },
+        { k: 'saldoInicial', label: 'Saldo inicial (lo que tienes hoy antes de registrar movimientos)', type: 'number', full: true, attrs: 'step="100" inputmode="numeric"', showIf: (r) => !credit(r) },
+        { k: 'retirosGratisMes', label: 'Retiros gratis al mes', type: 'number', attrs: 'min="0" max="60"', showIf: debit, help: 'Según tu plan o cuenta.' },
+        { k: 'comCajero', label: 'Comisión por retiro en cajero', type: 'number', attrs: 'min="0" step="100" inputmode="numeric"', showIf: debit },
+        { k: 'comCorresponsal', label: 'Comisión por retiro en corresponsal', type: 'number', attrs: 'min="0" step="100" inputmode="numeric"', showIf: debit },
+        { k: 'comTransferencia', label: 'Comisión por transferir a otra cuenta', type: 'number', attrs: 'min="0" step="100" inputmode="numeric"', showIf: debit },
+        { k: 'comConsignacion', label: 'Comisión por consignar o recibir', type: 'number', attrs: 'min="0" step="100" inputmode="numeric"', showIf: debit, help: 'Se cobra a esta cuenta cuando le consignas.' },
         { k: 'color', label: 'Color', type: 'color' },
         { k: 'activa', label: 'Activa', type: 'checkbox', full: true, def: true },
       ],
@@ -908,49 +957,100 @@
     });
   }
 
+  /** Centro "Comisiones bancarias" (lo crea si no existe). */
+  async function centroComisiones() {
+    const c = st.data.centros.find((x) => norm(x.nombre) === 'comisiones bancarias');
+    if (c) return c.id;
+    const saved = await saveEntity('centros', { nombre: 'Comisiones bancarias', icono: '🏦', color: '#9c9c9c', topeMensual: 0, esAhorro: false, activo: true, orden: 99 });
+    return saved.id;
+  }
+
   // ================= Modal de movimiento (con escáner) =================
   function openMovModal(mov, prefill, scan) {
     const isNew = !mov;
     const ultimaCuenta = localStorage.getItem('fin_ultima_cuenta');
-    const m = { tipo: 'Gasto', fecha: C.today(), centro: '', cuenta: (cuentasActivas().find((c) => c.id === ultimaCuenta) || cuentasActivas()[0] || {}).id || '', monto: '', cuotas: 1, descripcion: '', notas: '', metaId: '', ...(mov || {}), ...(prefill || {}) };
+    const m = { tipo: 'Gasto', fecha: C.today(), centro: '', cuenta: (cuentasActivas().find((c) => c.id === ultimaCuenta) || cuentasActivas()[0] || {}).id || '', monto: '', cuotas: 1, descripcion: '', notas: '', metaId: '', cuentaDestino: '', canal: '', ...(mov || {}), ...(prefill || {}) };
+    const feeMov = mov && mov.tipo === 'Transferencia' ? st.data.movimientos.find((x) => x.refId === mov.id) : null;
+    const origenes = cuentasActivas().filter((c) => c.tipo !== 'Crédito');
+    if (m.tipo === 'Transferencia' && !mov) {
+      if (!origenes.some((c) => c.id === m.cuenta)) m.cuenta = (origenes.find((c) => c.tipo === 'Débito') || origenes[0] || {}).id || '';
+    }
     const ia = st.data.ia || {};
     const scanItems = scan && Array.isArray(scan.items) ? scan.items : null;
     const conf = scan ? (scan.confianza === 'alta' ? 'bien' : scan.confianza === 'baja' ? 'critico' : 'alerta') : '';
     const cuentasOpts = cuentasActivas().concat(st.data.cuentas.filter((c) => c.id === m.cuenta && c.activa === false));
 
     const body = `
-      ${isNew && !scan ? `<button class="btn" id="scanBtn" type="button">📷 Escanear factura o recibo de nómina</button>` : ''}
+      ${isNew && !scan ? `<button class="btn" id="scanBtn" type="button" ${m.tipo === 'Transferencia' ? 'style="display:none"' : ''}>📷 Escanear factura o recibo de nómina</button>` : ''}
       ${scan ? `<div class="preview-box"><div class="card-head" style="margin-bottom:6px"><b>Datos leídos de la imagen</b>${status(conf, 'Confianza ' + (scan.confianza || 'media'))}</div>
         <div class="small muted">Revisa y corrige antes de guardar.${scan.notas ? ' ' + esc(scan.notas) : ''}</div>
         ${scanItems && scanItems.length ? `<div class="scan-items" id="scanItems" style="margin-top:8px">${scanItems.map((it, i) => `<label class="check"><input type="checkbox" data-item="${i}" checked/><span>${esc(it.descripcion)}${it.cantidad > 1 ? ` ×${it.cantidad}` : ''}</span><span class="num">${money(it.valor)}</span></label>`).join('')}</div>
           <div class="btn-row" style="margin-top:8px"><button type="button" class="btn sm" id="useItems">Usar suma de ítems marcados</button><button type="button" class="btn sm" id="useTotal">Usar total (${money(scan.total)})</button></div>` : ''}
       </div>` : ''}
-      <div class="seg" id="tipoSeg"><button type="button" data-t="Gasto" class="gasto ${m.tipo === 'Gasto' ? 'on' : ''}">− Egreso</button><button type="button" data-t="Ingreso" class="ingreso ${m.tipo === 'Ingreso' ? 'on' : ''}">＋ Ingreso</button></div>
+      <div class="seg" id="tipoSeg"><button type="button" data-t="Gasto" class="gasto ${m.tipo === 'Gasto' ? 'on' : ''}">− Egreso</button><button type="button" data-t="Ingreso" class="ingreso ${m.tipo === 'Ingreso' ? 'on' : ''}">＋ Ingreso</button><button type="button" data-t="Transferencia" class="traslado ${m.tipo === 'Transferencia' ? 'on' : ''}">⇄ Traslado</button></div>
       <input class="amount-input num" id="mMonto" type="number" inputmode="decimal" min="0" step="any" placeholder="$ 0" value="${esc(m.monto)}" aria-label="Monto" />
       <div class="small muted" id="mMontoFmt" style="text-align:center;margin-top:-8px"></div>
-      <div><div class="small muted" style="margin-bottom:6px">Centro de costo</div><div class="centro-grid" id="centroGrid">${centrosActivos().map((c) => `<button type="button" class="centro-opt ${m.centro === c.id ? 'on' : ''}" data-c="${esc(c.id)}"><span class="ico">${esc(c.icono || '•')}</span>${esc(c.nombre)}</button>`).join('')}</div></div>
+      <div id="secCentro"><div class="small muted" style="margin-bottom:6px">Centro de costo</div><div class="centro-grid" id="centroGrid">${centrosActivos().map((c) => `<button type="button" class="centro-opt ${m.centro === c.id ? 'on' : ''}" data-c="${esc(c.id)}"><span class="ico">${esc(c.icono || '•')}</span>${esc(c.nombre)}</button>`).join('')}</div></div>
       <div class="form-grid">
         <label class="f">Fecha<input type="date" id="mFecha" value="${esc(m.fecha)}" /></label>
-        <label class="f">Medio de pago<select id="mCuenta"><option value="">—</option>${cuentasOpts.map((c) => `<option value="${esc(c.id)}" ${m.cuenta === c.id ? 'selected' : ''}>${c.tipo === 'Crédito' ? '💳' : c.tipo === 'Débito' ? '🏦' : '💵'} ${esc(c.nombre)}</option>`).join('')}</select></label>
-        <label class="f" id="cuotasWrap">Número de cuotas<input type="number" id="mCuotas" min="1" max="72" value="${esc(m.cuotas || 1)}" inputmode="numeric" /></label>
+        <label class="f tr-only">Desde<select id="tOrigen">${origenes.map((c) => `<option value="${esc(c.id)}" ${m.cuenta === c.id ? 'selected' : ''}>${c.tipo === 'Débito' ? '🏦' : '💵'} ${esc(c.nombre)}</option>`).join('')}</select></label>
+        <label class="f tr-only">Hacia<select id="tDestino"></select></label>
+        <label class="f tr-only">Canal<select id="tCanal">${['Cajero', 'Corresponsal', 'Transferencia', 'Consignación', 'Pago de tarjeta', 'Otro'].map((x) => `<option ${m.canal === x ? 'selected' : ''}>${x}</option>`).join('')}</select></label>
+        <label class="f tr-only">Comisión del banco<input type="number" id="tComision" min="0" step="100" inputmode="numeric" value="${feeMov ? esc(feeMov.monto) : ''}" ${feeMov ? 'data-manual="1"' : ''} /></label>
+        <div class="small muted full tr-only" id="tMotivo"></div>
+        <label class="f nr-only">Medio de pago<select id="mCuenta"><option value="">—</option>${cuentasOpts.map((c) => `<option value="${esc(c.id)}" ${m.cuenta === c.id ? 'selected' : ''}>${c.tipo === 'Crédito' ? '💳' : c.tipo === 'Débito' ? '🏦' : '💵'} ${esc(c.nombre)}</option>`).join('')}</select></label>
+        <label class="f nr-only" id="cuotasWrap">Número de cuotas<input type="number" id="mCuotas" min="1" max="72" value="${esc(m.cuotas || 1)}" inputmode="numeric" /></label>
         <label class="f full">Descripción<input type="text" id="mDesc" maxlength="120" value="${esc(m.descripcion)}" placeholder="Ej. Mercado del mes" /></label>
         <label class="f full">Notas<input type="text" id="mNotas" maxlength="200" value="${esc(m.notas)}" placeholder="Opcional" /></label>
       </div>
       <div class="preview-box hidden" id="cuotaPreview"></div>`;
 
     openModal({
-      title: isNew ? (scan ? 'Validar datos de la factura' : 'Nuevo movimiento') : 'Editar movimiento',
+      title: isNew ? (scan ? 'Validar datos de la factura' : m.tipo === 'Transferencia' ? 'Traslado o retiro' : 'Nuevo movimiento') : m.tipo === 'Transferencia' ? 'Editar traslado' : 'Editar movimiento',
       body,
       foot: `${!isNew ? '<button class="btn danger" id="mDel" style="margin-right:auto">Eliminar</button><button class="btn" id="mCancel">Cancelar</button>' : '<button class="btn" id="mSaveOther">Guardar y otro</button>'}<button class="btn primary" id="mSave">Guardar</button>`,
       onMount: () => {
+        const fillDestino = () => {
+          const o = $('tOrigen').value;
+          const prev = $('tDestino').value || m.cuentaDestino;
+          const opts = cuentasActivas().filter((c) => c.id !== o);
+          $('tDestino').innerHTML = opts.map((c) => `<option value="${esc(c.id)}" ${c.id === prev ? 'selected' : ''}>${c.tipo === 'Crédito' ? '💳' : c.tipo === 'Débito' ? '🏦' : '💵'} ${esc(c.nombre)}</option>`).join('');
+          if (!opts.some((c) => c.id === prev)) {
+            const ot = (cuentasById()[o] || {}).tipo;
+            const pref = opts.find((c) => (ot === 'Débito' ? c.tipo === 'Efectivo' : c.tipo === 'Débito')) || opts[0];
+            if (pref) $('tDestino').value = pref.id;
+          }
+        };
+        const guessCanal = () => {
+          const ot = (cuentasById()[$('tOrigen').value] || {}).tipo, dt = (cuentasById()[$('tDestino').value] || {}).tipo;
+          $('tCanal').value = dt === 'Crédito' ? 'Pago de tarjeta' : ot === 'Débito' && dt === 'Efectivo' ? 'Cajero' : ot === 'Efectivo' && dt === 'Débito' ? 'Consignación' : 'Transferencia';
+        };
+        let feeInfo = { valor: 0, pagaCuenta: '' };
+        const updTraslado = () => {
+          const t = { id: m.id, fecha: $('mFecha').value, cuenta: $('tOrigen').value, cuentaDestino: $('tDestino').value, canal: $('tCanal').value };
+          feeInfo = C.comisionTraslado(t, cuentasById(), st.data.movimientos);
+          if (!$('tComision').dataset.manual) $('tComision').value = feeInfo.valor || '';
+          const o = cuentasById()[t.cuenta];
+          const saldo = o ? C.saldoCuenta(o, st.data.movimientos.filter((x) => x.id !== m.id && !(feeMov && x.id === feeMov.id))) : 0;
+          const monto = Number($('mMonto').value) || 0;
+          const fee = Number($('tComision').value) || 0;
+          const pagaOrigen = !feeInfo.pagaCuenta || feeInfo.pagaCuenta === t.cuenta;
+          $('tMotivo').innerHTML = `${esc(feeInfo.motivo || 'Sin comisión.')}<br>Saldo disponible en ${esc(o ? o.nombre : '')}: <b class="num">${money(saldo)}</b>` +
+            (monto && saldo < monto + (pagaOrigen ? fee : 0) ? ` ${status('alerta', 'Saldo insuficiente')}` : '');
+        };
         const cur = () => ({ ...m, fecha: $('mFecha').value, cuenta: $('mCuenta').value, monto: Number($('mMonto').value), cuotas: Math.max(1, parseInt($('mCuotas').value, 10) || 1), descripcion: $('mDesc').value.trim(), notas: $('mNotas').value.trim() });
         const updPreview = () => {
           const k = cuentasById()[$('mCuenta').value];
+          const tr = m.tipo === 'Transferencia';
+          $('modalRoot').querySelectorAll('.tr-only').forEach((x) => x.classList.toggle('hidden', !tr));
+          $('modalRoot').querySelectorAll('.nr-only').forEach((x) => x.classList.toggle('hidden', tr));
+          $('secCentro').classList.toggle('hidden', tr);
           const isCredit = !!(k && k.tipo === 'Crédito' && m.tipo === 'Gasto');
           $('cuotasWrap').classList.toggle('hidden', !isCredit);
           const box = $('cuotaPreview');
           const c = cur();
           $('mMontoFmt').textContent = c.monto > 0 ? money(c.monto) : '';
+          if (tr) { box.classList.add('hidden'); updTraslado(); return; }
           if (!isCredit || !(c.monto > 0) || !c.fecha) { box.classList.add('hidden'); return; }
           const plan = C.planCuotas({ ...c, id: 'x' }, k);
           const est = C.estadoTarjeta(k, st.data.movimientos.filter((x) => x.id !== m.id), { limiteUso: cfg().limiteUso, flujoLibre: flujoLibreMes(), fmtDate: dateShort });
@@ -965,6 +1065,8 @@
           const b = e.target.closest('[data-t]'); if (!b) return;
           m.tipo = b.dataset.t;
           $('tipoSeg').querySelectorAll('button').forEach((x) => x.classList.toggle('on', x === b));
+          if ($('scanBtn')) $('scanBtn').style.display = m.tipo === 'Transferencia' ? 'none' : '';
+          if (m.tipo === 'Transferencia' && !origenes.some((c) => c.id === $('tOrigen').value) && origenes[0]) { $('tOrigen').value = origenes[0].id; fillDestino(); guessCanal(); }
           updPreview();
         });
         $('centroGrid').addEventListener('click', (e) => {
@@ -973,6 +1075,12 @@
           $('centroGrid').querySelectorAll('.centro-opt').forEach((x) => x.classList.toggle('on', x === b));
         });
         ['mMonto', 'mFecha', 'mCuenta', 'mCuotas'].forEach((id) => $(id).addEventListener('input', updPreview));
+        fillDestino();
+        if (!m.canal) guessCanal();
+        $('tOrigen').addEventListener('change', () => { fillDestino(); guessCanal(); delete $('tComision').dataset.manual; updPreview(); });
+        $('tDestino').addEventListener('change', () => { guessCanal(); delete $('tComision').dataset.manual; updPreview(); });
+        $('tCanal').addEventListener('change', () => { delete $('tComision').dataset.manual; updPreview(); });
+        $('tComision').addEventListener('input', () => { $('tComision').dataset.manual = '1'; updTraslado(); });
         updPreview();
         if (isNew && !scan && window.matchMedia('(pointer:fine)').matches) setTimeout(() => $('mMonto').focus(), 50);
 
@@ -989,7 +1097,33 @@
           $('useTotal').addEventListener('click', () => { $('mMonto').value = scan.total; updPreview(); });
         }
 
+        const saveTraslado = async (again) => {
+          const monto = Number($('mMonto').value);
+          if (!(monto > 0)) return toast('Escribe un monto mayor a 0');
+          const o = cuentasById()[$('tOrigen').value], d = cuentasById()[$('tDestino').value];
+          if (!o || !d) return toast('Elige la cuenta de origen y la de destino');
+          const canal = $('tCanal').value;
+          const fecha = $('mFecha').value || C.today();
+          const t = { ...m, tipo: 'Transferencia', fecha, monto, cuenta: o.id, cuentaDestino: d.id, canal, centro: '', cuotas: 1, metaId: '',
+            descripcion: $('mDesc').value.trim() || trasladoTitulo({ canal, cuentaDestino: d.id }), notas: $('mNotas').value.trim() };
+          const fee = Math.max(0, Number($('tComision').value) || 0);
+          const btns = $('modalRoot').querySelectorAll('.modal-foot .btn');
+          btns.forEach((b) => (b.disabled = true));
+          try {
+            const saved = await saveEntity('movimientos', t);
+            const prevFee = st.data.movimientos.find((x) => x.refId === saved.id);
+            if (fee > 0) {
+              const centroCom = await centroComisiones();
+              await saveEntity('movimientos', { ...(prevFee || {}), tipo: 'Gasto', fecha, centro: centroCom, cuenta: feeInfo.pagaCuenta || o.id, monto: fee, cuotas: 1,
+                descripcion: `Comisión ${canal.toLowerCase()} · ${o.nombre} → ${d.nombre}`, notas: '', metaId: '', refId: saved.id });
+            } else if (prevFee) await deleteEntity('movimientos', prevFee.id);
+            toast(fee > 0 ? `✓ Traslado guardado (+ comisión ${money(fee)})` : '✓ Traslado guardado');
+            closeModal(); render();
+            if (again) openMovModal(null, { tipo: 'Transferencia', fecha, cuenta: o.id });
+          } catch (er) { toast('Error: ' + er.message); btns.forEach((b) => (b.disabled = false)); }
+        };
         const save = async (again) => {
+          if (m.tipo === 'Transferencia') return saveTraslado(again);
           const c = cur();
           if (!(c.monto > 0)) return toast('Escribe un monto mayor a 0');
           if (!c.centro) return toast('Elige un centro de costo');
@@ -1010,8 +1144,12 @@
         if ($('mSaveOther')) $('mSaveOther').addEventListener('click', () => save(true));
         if ($('mCancel')) $('mCancel').addEventListener('click', closeModal);
         if ($('mDel')) $('mDel').addEventListener('click', async () => {
-          if (!confirm('¿Eliminar este movimiento?')) return;
-          try { await deleteEntity('movimientos', m.id); closeModal(); toast('Eliminado'); render(); } catch (er) { toast('Error: ' + er.message); }
+          if (!confirm(feeMov ? '¿Eliminar este traslado y su comisión?' : '¿Eliminar este movimiento?')) return;
+          try {
+            await deleteEntity('movimientos', m.id);
+            if (feeMov) await deleteEntity('movimientos', feeMov.id);
+            closeModal(); toast('Eliminado'); render();
+          } catch (er) { toast('Error: ' + er.message); }
         });
       },
     });
@@ -1035,7 +1173,6 @@
     });
   }
 
-  const norm = (s) => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim();
 
   async function procesarFactura(file) {
     openModal({ title: 'Leyendo la imagen…', body: '<div class="empty"><span class="spinner"></span><p>Analizando tu factura con IA. Esto toma unos segundos.</p></div>' });
